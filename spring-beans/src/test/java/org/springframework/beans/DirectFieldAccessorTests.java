@@ -16,11 +16,15 @@
 
 package org.springframework.beans;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import org.springframework.beans.testfixture.beans.TestBean;
+import org.springframework.util.AutoPopulatingList;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 /**
  * Specific {@link DirectFieldAccessor} tests.
@@ -49,6 +53,37 @@ class DirectFieldAccessorTests extends AbstractPropertyAccessorTests {
 		DirectFieldAccessor dfa = createAccessor(target);
 		assertThat(dfa.getPropertyType("name")).isEqualTo(StringBuilder.class);
 		assertThat(dfa.getPropertyValue("name")).isEqualTo(sb);
+	}
+
+	@Test
+	void setPropertyValueSelfPopulatingListWithinAutoGrowLimit() {
+		AutoPopulatingListHolder target = new AutoPopulatingListHolder();
+		DirectFieldAccessor dfa = createAccessor(target);
+		dfa.setAutoGrowNestedPaths(true);
+		dfa.setAutoGrowCollectionLimit(256);
+
+		dfa.setPropertyValue("items[255].name", "test");
+		assertThat(target.items).hasSize(256);
+		assertThat(target.items.get(255).getName()).isEqualTo("test");
+	}
+
+	@Test
+	void setPropertyValueSelfPopulatingListBeyondAutoGrowLimit() {
+		AutoPopulatingListHolder target = new AutoPopulatingListHolder();
+		DirectFieldAccessor dfa = createAccessor(target);
+		dfa.setAutoGrowNestedPaths(true);
+		dfa.setAutoGrowCollectionLimit(256);
+
+		assertThatExceptionOfType(InvalidPropertyException.class).isThrownBy(() ->
+				dfa.setPropertyValue("items[1000].name", "test"))
+			.withMessageContaining("Cannot get element with index 1000 from List of size 0");
+		assertThat(target.items).isEmpty();
+	}
+
+
+	private static class AutoPopulatingListHolder {
+
+		private final List<TestBean> items = new AutoPopulatingList<>(TestBean.class);
 	}
 
 }
