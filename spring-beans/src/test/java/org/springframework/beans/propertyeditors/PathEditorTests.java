@@ -23,6 +23,8 @@ import java.nio.file.Paths;
 
 import org.junit.jupiter.api.Test;
 
+import org.springframework.core.io.DefaultResourceLoader;
+import org.springframework.core.io.Resource;
 import org.springframework.util.ClassUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -125,6 +127,24 @@ class PathEditorTests {
 			absolutePath = absolutePath.replace('\\', '/');
 		}
 		assertThat(absolutePath).endsWith(fileName);
+	}
+
+	@Test
+	void testUnqualifiedPathNameForNonFileResource() {
+		// A classpath resource which exists but does not reside in the file system
+		// (here: a class from a JAR on the test classpath) must not be resolved
+		// through Resource#getFile() but as a plain NIO path instead.
+		PropertyEditor pathEditor = new PathEditor();
+		String fileName = ClassUtils.classPackageAsResourcePath(Test.class) + "/" +
+				ClassUtils.getShortName(Test.class) + ".class";
+		Resource resource = new DefaultResourceLoader().getResource(fileName);
+		assertThat(resource.exists()).isTrue();
+		assertThat(resource.isFile()).isFalse();
+
+		pathEditor.setAsText(fileName);
+		Object value = pathEditor.getValue();
+		assertThat(value).isInstanceOf(Path.class);
+		assertThat(value).isEqualTo(Paths.get(fileName).normalize());
 	}
 
 	@Test
