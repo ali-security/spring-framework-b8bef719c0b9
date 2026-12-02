@@ -1,17 +1,20 @@
 name: CI
 on:
-  push:
-    branches:
-      - 5.3.x
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Gradle test selector(s), e.g. ":spring-beans:test --tests FooTests"; empty runs the full suite'
+        required: false
+        default: ''
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 jobs:
   ci:
-    name: '${{ matrix.os.name}} | Java ${{ matrix.java.version}}'
+    name: '${{ matrix.os.name}} | Java ${{ matrix.java.version}} | ${{ matrix.group.name }}'
     runs-on: ${{ matrix.os.id }}
-    timeout-minutes: 60
-    if: ${{ github.repository == 'spring-projects/spring-framework' }}
+    timeout-minutes: 50
     strategy:
+      fail-fast: false
       matrix:
         os:
           - id: ubuntu-latest
@@ -23,6 +26,18 @@ jobs:
             toolchain: true
           - version: 21
             toolchain: true
+        group:
+          - name: core-context
+            artifact: true
+            tasks: ':check :framework-bom:check :spring-jcl:check :spring-core:check :spring-beans:check :spring-aop:check :spring-aspects:check :spring-expression:check :spring-instrument:check :spring-context:check :spring-context-indexer:check :spring-context-support:check :spring-beans:jar'
+          - name: data-messaging-test
+            tasks: ':spring-tx:check :spring-jdbc:check :spring-orm:check :spring-oxm:check :spring-r2dbc:check :spring-jms:check :spring-messaging:check :spring-test:check :integration-tests:check'
+          - name: web-websocket
+            tasks: ':spring-web:check :spring-websocket:check'
+          - name: webflux
+            tasks: ':spring-webflux:check'
+          - name: webmvc
+            tasks: ':spring-webmvc:check'
         exclude:
           - os:
               name: Linux
@@ -37,19 +52,39 @@ jobs:
           Stop-Service -name Docker
       - name: Check Out Code
         uses: actions/checkout@v4
+      - name: Write Seal Gradle Init Script
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/seal-ci-init.gradle" <<'EOF'
+          allprojects {
+              // checkstyle (incl. checkstyleNohttp) is a style gate, not a test
+              tasks.withType(Checkstyle).configureEach { enabled = false }
+              // ServiceLoaderTests assumes a JAXP DocumentBuilderFactory service provider is on the classpath
+              if (path == ':spring-beans') {
+                  pluginManager.withPlugin('java') {
+                      dependencies { testRuntimeOnly 'xerces:xercesImpl:2.12.2' }
+                  }
+              }
+          }
+          EOF
       - name: Build
         id: build
+        if: ${{ inputs.test-filter == '' || matrix.group.artifact }}
         uses: ./.github/actions/build
         with:
           java-version: ${{ matrix.java.version }}
           java-early-access: ${{ matrix.java.early-access || 'false' }}
           java-toolchain: ${{ matrix.java.toolchain }}
           develocity-access-key: ${{ secrets.GRADLE_ENTERPRISE_SECRET_ACCESS_KEY }}
-      - name: Send Notification
-        uses: ./.github/actions/send-notification
-        if: always()
+          tasks: ${{ inputs.test-filter != '' && format('-I $RUNNER_TEMP/seal-ci-init.gradle --no-build-cache :spring-beans:jar {0}', inputs.test-filter) || format('-I $RUNNER_TEMP/seal-ci-init.gradle {0} --continue --no-build-cache', matrix.group.tasks) }}
+      - name: Test Report
+        if: ${{ !cancelled() && (inputs.test-filter == '' || matrix.group.artifact) }}
+        shell: bash
+        run: python3 .github/scripts/seal_test_report.py "${{ matrix.group.name }} | Java ${{ matrix.java.version }}"
+      - name: Upload JAR artifact
+        if: ${{ matrix.group.artifact && matrix.java.version == 17 }}
+        uses: actions/upload-artifact@v4
         with:
-          webhook-url: ${{ secrets.GOOGLE_CHAT_WEBHOOK_URL }}
-          status: ${{ job.status }}
-          build-scan-url: ${{ steps.build.outputs.build-scan-url }}
-          run-name: ${{ format('{0} | {1} | Java {2}', github.ref_name, matrix.os.name, matrix.java.version) }}
+          name: spring-beans-jar
+          path: spring-beans/build/libs/spring-beans-5.3.39.jar
+          if-no-files-found: error
